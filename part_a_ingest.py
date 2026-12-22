@@ -30,8 +30,8 @@ def build_headers():
 
 
 def backoff_seconds(failure_count):
-    """Exponential backoff for the n-th consecutive failure: 1, 2, 4 (then stays at 4)."""
-    return min(2 ** (failure_count - 1), 4)
+    """Exponential backoff for the n-th consecutive failure: 1, 2, 4, 8, ... seconds."""
+    return 2 ** (failure_count - 1)
 
 
 def raise_for_client_error(response):
