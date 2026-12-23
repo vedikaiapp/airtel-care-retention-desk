@@ -4,7 +4,8 @@ The validator only REPORTS problems. It never normalises a value: a contract
 written "One-Year" is a violation, not something to fix.
 
 Run from the repository root:  python schema_check.py
-Writes the raw-stage rows of outputs/validation_report.csv.
+Writes outputs/validation_report.csv: the raw-stage rows and, once
+data/clean/subscribers.csv exists, the clean-stage rows.
 """
 import csv
 import os
@@ -25,6 +26,7 @@ SCHEMA = {
 
 MISSING_MARKERS = {"", "NA", "null", "None"}   # text that means "no value"
 RAW_PATH = os.path.join("data", "raw_subscribers.csv")
+CLEAN_PATH = os.path.join("data", "clean", "subscribers.csv")
 REPORT_PATH = os.path.join("outputs", "validation_report.csv")
 
 
@@ -122,10 +124,13 @@ def main():
     # dtype=str and keep_default_na=False keep placeholders such as "NA" visible.
     raw = pd.read_csv(RAW_PATH, dtype=str, keep_default_na=False)
     rows = summarise("raw", raw.to_dict("records"))
+    if os.path.exists(CLEAN_PATH):
+        clean = pd.read_csv(CLEAN_PATH, dtype=str, keep_default_na=False)
+        rows += summarise("clean", clean.to_dict("records"))
     write_report(rows)
     for row in rows:
         print(*row, sep=",")
-    print(f"Raw-stage report written to {REPORT_PATH}")
+    print(f"Validation report written to {REPORT_PATH}")
 
 
 if __name__ == "__main__":

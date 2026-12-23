@@ -9,3 +9,4 @@ raw,tenure_months,max,3
 raw,tenure_months,min,3
 raw,tenure_months,required,90
 raw,ALL,rows_with_any_violation,1255
+clean,ALL,rows_with_any_violation,0

@@ -2,23 +2,48 @@
 
 audit_subscribers() READS data/raw_subscribers.csv and reports what is wrong
 with it. clean_subscribers() then cleans a copy in the ten steps of the
-assignment. Neither function changes the raw file. (Ticket and usage cleaning
-come later.)
+assignment. Neither function changes the raw file. clean_tickets() fetches the
+tickets through the mock API and keeps those of cleaned subscribers.
+clean_usage() keeps the usage rows of cleaned subscribers.
 
 Run from the repository root:  python part_a_clean.py
-Writes outputs/audit_report.csv and data/clean/subscribers.csv.
+Writes outputs/audit_report.csv, data/clean/subscribers.csv, data/clean/tickets.csv and
+data/clean/monthly_usage.csv, outputs/rejected_rows.csv,
+outputs/clean_log.json, the clean stage of outputs/validation_report.csv and
+outputs/imputation_experiment.csv.
 """
 import csv
+import hashlib
+import json
 import os
+import random
+import statistics
 
 import pandas as pd
 
-from schema_check import MISSING_MARKERS, is_missing, safe_float
+from mock_api import MockTicketAPI
+from part_a_ingest import fetch_all
+from schema_check import MISSING_MARKERS, is_missing, safe_float, summarise, write_report
 
 RAW_PATH = os.path.join("data", "raw_subscribers.csv")
 PLANS_PATH = os.path.join("data", "plans.csv")
 AUDIT_PATH = os.path.join("outputs", "audit_report.csv")
 CLEAN_SUBSCRIBERS_PATH = os.path.join("data", "clean", "subscribers.csv")
+CLEAN_TICKETS_PATH = os.path.join("data", "clean", "tickets.csv")
+USAGE_PATH = os.path.join("data", "monthly_usage.csv")
+CLEAN_USAGE_PATH = os.path.join("data", "clean", "monthly_usage.csv")
+USAGE_COLUMNS = ["subscriber_id", "month", "data_gb"]
+REJECTED_PATH = os.path.join("outputs", "rejected_rows.csv")
+CLEAN_LOG_PATH = os.path.join("outputs", "clean_log.json")
+IMPUTATION_PATH = os.path.join("outputs", "imputation_experiment.csv")
+IMPUTATION_SEED = 7
+IMPUTATION_SAMPLE_SIZE = 200
+
+# Ticket columns exactly as in data/ticket_store.json, in order.
+TICKET_COLUMNS = [
+    "ticket_id", "subscriber_id", "created_at", "category", "channel", "priority",
+    "city", "agent_id", "resolution_hours", "text",
+]
 
 # The 19 columns of data/clean/subscribers.csv, in order.
 CLEAN_COLUMNS = [
@@ -266,6 +291,200 @@ def write_clean_subscribers(clean, path=CLEAN_SUBSCRIBERS_PATH):
     clean.to_csv(path, index=False)
 
 
+# ---------------------------------------------------------------------------
+# Ticket cleaning
+# ---------------------------------------------------------------------------
+
+def fetch_tickets():
+    """Fetch the tickets through the mock API (Task 2); nothing really sleeps."""
+    rows, _stats = fetch_all(MockTicketAPI(), sleep=lambda seconds: None)
+    return rows
+
+
+def clean_tickets(tickets, clean_subs):
+    """Keep the tickets of cleaned subscribers and parse created_at.
+
+    tickets: list of ticket dicts (already de-duplicated by fetch_all).
+    clean_subs: the cleaned subscribers table.
+    Returns (clean_df, rejected_df, stats). rejected_df has columns record_id and
+    reason; the reason is orphan_subscriber (the subscriber is not in the clean table).
+    Open tickets keep an empty resolution_hours.
+    """
+    df = pd.DataFrame(tickets, columns=TICKET_COLUMNS)
+
+    orphan = ~df["subscriber_id"].isin(set(clean_subs["subscriber_id"]))
+    rejected = pd.DataFrame({"record_id": df.loc[orphan, "ticket_id"],
+                             "reason": "orphan_subscriber"}).reset_index(drop=True)
+    df = df[~orphan].copy()
+
+    # created_at is parsed (and re-written in the same ISO form), so it is known to be valid.
+    df["created_at"] = pd.to_datetime(df["created_at"]).dt.strftime("%Y-%m-%dT%H:%M:%S")
+    df["resolution_hours"] = pd.to_numeric(df["resolution_hours"], errors="coerce")
+    df = df.sort_values("ticket_id").reset_index(drop=True)
+
+    stats = {
+        "tickets_in": len(tickets),
+        "tickets_out": len(df),
+        "rejected_tickets": len(rejected),
+        "open_tickets": int(df["resolution_hours"].isna().sum()),
+    }
+    return df, rejected, stats
+
+
+def write_clean_tickets(clean, path=CLEAN_TICKETS_PATH):
+    """Write data/clean/tickets.csv (an open ticket's resolution_hours is left empty)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    clean.to_csv(path, index=False)
+
+
+# ---------------------------------------------------------------------------
+# Monthly usage cleaning
+# ---------------------------------------------------------------------------
+
+def read_raw_usage(path=USAGE_PATH):
+    """Read the usage export as strings so nothing is altered on the way in."""
+    return pd.read_csv(path, dtype=str, keep_default_na=False)
+
+
+def clean_usage(usage, clean_subs):
+    """Drop usage rows whose subscriber is not in the clean subscriber table.
+
+    This is the only usage rule in the brief; the other columns are left as
+    they are. data_gb is converted to float (and must be numeric)."""
+    df = usage[USAGE_COLUMNS].copy()
+    orphan = ~df["subscriber_id"].isin(set(clean_subs["subscriber_id"]))
+    rejected = pd.DataFrame({
+        "record_id": df.loc[orphan, "subscriber_id"] + "|" + df.loc[orphan, "month"],
+        "reason": "orphan_subscriber"}).reset_index(drop=True)
+    df = df[~orphan].copy()
+    df["data_gb"] = df["data_gb"].astype(float)
+    df = df.reset_index(drop=True)
+    stats = {"usage_rows_in": len(usage), "usage_rows_out": len(df),
+             "rejected_usage_rows": len(rejected)}
+    return df, rejected, stats
+
+
+def write_clean_usage(clean, path=CLEAN_USAGE_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    clean.to_csv(path, index=False)
+
+
+# ---------------------------------------------------------------------------
+# Shared reports and clean-stage validation
+# ---------------------------------------------------------------------------
+
+def build_rejected_rows(sub_rejected, ticket_rejected, usage_rejected):
+    """Combine the rejected records returned by the three cleaning functions.
+
+    Columns entity, record_id, reason; subscribers first, then tickets, then
+    monthly_usage, each sorted by record_id so the file is deterministic."""
+    parts = []
+    for entity, frame, id_col in (("subscriber", sub_rejected, "subscriber_id"),
+                                  ("ticket", ticket_rejected, "record_id"),
+                                  ("monthly_usage", usage_rejected, "record_id")):
+        part = pd.DataFrame({"entity": entity, "record_id": frame[id_col],
+                             "reason": frame["reason"]})
+        parts.append(part.sort_values("record_id", kind="stable"))
+    return pd.concat(parts, ignore_index=True)
+
+
+def write_rejected_rows(rejected, path=REJECTED_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    rejected.to_csv(path, index=False)
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def run_subscriber_cleaning():
+    """One complete, independent run: read raw, clean, write the file, hash it."""
+    clean, rejected, stats = clean_subscribers()
+    write_clean_subscribers(clean)
+    return clean, rejected, stats, file_sha256(CLEAN_SUBSCRIBERS_PATH)
+
+
+LOG_KEYS = ["exact_duplicates_dropped", "stale_key_duplicates_dropped", "rejected_subscribers",
+            "imputed_tenure_months", "imputed_monthly_charges_inr", "imputed_support_calls_30d",
+            "billing_mismatch_flagged", "signup_date_invalid_flagged", "subscribers_out",
+            "tickets_out", "usage_rows_out", "rejected_tickets", "rejected_usage_rows"]
+
+
+def build_clean_log(sub_stats, ticket_stats, usage_stats, sha_run1, sha_run2):
+    merged = {**sub_stats, **ticket_stats, **usage_stats}
+    log = {key: int(merged[key]) for key in LOG_KEYS}
+    log["sha256_run1"] = sha_run1
+    log["sha256_run2"] = sha_run2
+    return log
+
+
+def write_clean_log(log, path=CLEAN_LOG_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(log, f, indent=2)
+        f.write("\n")
+
+
+def write_validation_report(raw, clean):
+    """Validate raw and cleaned subscribers (clean as strings) and write both stages."""
+    rows = summarise("raw", raw.to_dict("records"))
+    rows += summarise("clean", clean.astype(str).to_dict("records"))
+    write_report(rows)
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Imputation experiment
+# ---------------------------------------------------------------------------
+
+def imputation_experiment(clean, seed=IMPUTATION_SEED, sample_size=IMPUTATION_SAMPLE_SIZE):
+    """Measure what each way of imputing monthly_charges_inr costs, in rupees.
+
+    Eligible rows are cleaned subscribers whose charges were neither missing nor
+    invalid in the raw file, i.e. monthly_charges_inr_imputed is False (that flag
+    is true for both cases), in subscriber_id order. random.Random(seed) draws
+    rng.sample(range(n), 200); those charges are hidden. Each strategy then
+    estimates them using only the remaining rows, and the same 200 rows are
+    scored by every strategy. Returns a list of (strategy, mae_inr).
+    """
+    eligible = clean[~clean["monthly_charges_inr_imputed"]].sort_values("subscriber_id")
+    plans = eligible["plan_id"].tolist()
+    charges = [float(c) for c in eligible["monthly_charges_inr"]]
+    n = len(eligible)
+
+    rng = random.Random(seed)
+    hidden = set(rng.sample(range(n), sample_size))
+    kept = [i for i in range(n) if i not in hidden]       # the only rows estimates may use
+
+    kept_charges = [charges[i] for i in kept]
+    global_mean = statistics.mean(kept_charges)
+    global_median = statistics.median(kept_charges)
+    by_plan = {}
+    for i in kept:
+        by_plan.setdefault(plans[i], []).append(charges[i])
+    plan_median = {plan: statistics.median(values) for plan, values in by_plan.items()}
+
+    errors = {"global_mean": [], "global_median": [], "plan_median": []}
+    for i in sorted(hidden):
+        errors["global_mean"].append(abs(global_mean - charges[i]))
+        errors["global_median"].append(abs(global_median - charges[i]))
+        errors["plan_median"].append(abs(plan_median[plans[i]] - charges[i]))
+    return [(name, sum(values) / len(values)) for name, values in errors.items()]
+
+
+def write_imputation_experiment(results, path=IMPUTATION_PATH):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["strategy", "mae_inr"])
+        for strategy, mae in results:
+            writer.writerow([strategy, round(mae, 2)])
+
+
 def main():
     results = audit_subscribers()
     write_audit_report(results)
@@ -273,11 +492,41 @@ def main():
         print(f"{check}: {value}")
     print(f"Audit report written to {AUDIT_PATH}")
 
-    clean, rejected, stats = clean_subscribers()
-    write_clean_subscribers(clean)
-    for key, value in stats.items():
+    # Two separate full cleaning runs; the second leaves the final file in place.
+    _, _, _, sha_run1 = run_subscriber_cleaning()
+    clean, sub_rejected, sub_stats, sha_run2 = run_subscriber_cleaning()
+    for key, value in sub_stats.items():
         print(f"{key}: {value}")
     print(f"Clean subscribers written to {CLEAN_SUBSCRIBERS_PATH}")
+
+    tickets, ticket_rejected, ticket_stats = clean_tickets(fetch_tickets(), clean)
+    write_clean_tickets(tickets)
+    for key, value in ticket_stats.items():
+        print(f"{key}: {value}")
+    print(f"Clean tickets written to {CLEAN_TICKETS_PATH}")
+
+    usage, usage_rejected, usage_stats = clean_usage(read_raw_usage(), clean)
+    write_clean_usage(usage)
+    for key, value in usage_stats.items():
+        print(f"{key}: {value}")
+    print(f"Clean usage written to {CLEAN_USAGE_PATH}")
+
+    rejected_rows = build_rejected_rows(sub_rejected, ticket_rejected, usage_rejected)
+    write_rejected_rows(rejected_rows)
+    print(f"Rejected rows written to {REJECTED_PATH} ({len(rejected_rows)} rows)")
+
+    log = build_clean_log(sub_stats, ticket_stats, usage_stats, sha_run1, sha_run2)
+    write_clean_log(log)
+    print(f"Clean log written to {CLEAN_LOG_PATH}")
+
+    rows = write_validation_report(read_raw_subscribers(), clean)
+    print(f"Validation report written ({len(rows)} rows)")
+
+    experiment = imputation_experiment(clean)
+    write_imputation_experiment(experiment)
+    for strategy, mae in experiment:
+        print(f"{strategy}: {mae:.2f}")
+    print(f"Imputation experiment written to {IMPUTATION_PATH}")
 
 
 if __name__ == "__main__":
