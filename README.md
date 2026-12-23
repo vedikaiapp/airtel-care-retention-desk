@@ -73,11 +73,13 @@ Status: Complete (answers B-1 and B-2 below)
 
 ### Part C — Statistical Analysis
 
-Status: Pending
+Status: Complete (answers C-1 to C-4 below)
 
-- Statistical hypothesis testing.
-- Customer support performance analysis.
-- Visualisation and chart validation.
+- Descriptive statistics and outlier counts (`part_c_stats.py`, `outputs/descriptives.csv`, `outputs/outliers.csv`).
+- Sampling methods and the central limit theorem (`outputs/sampling.csv`, `outputs/clt.json`).
+- Five hypothesis tests (`outputs/hypothesis_tests.csv`).
+- Confidence intervals and simulated error rates (`outputs/confidence_intervals.csv`, `outputs/error_rates.csv`).
+- Chart functions and their tests (`charts.py`, `tests/test_charts.py`, `pytest.ini`, `outputs/pytest_charts.txt`).
 
 ### Part D — Machine Learning
 
@@ -155,6 +157,27 @@ Numbers are compared within 0.01 plus a floating-point margin, because SQLite ro
 
 The timings are informational and change a little on every run.
 
+### Part C results
+
+Every number below is written by committed code (`part_c_stats.py`) into the named file. The population is the 3,492 closed tickets (non-empty `resolution_hours`) of `data/clean/tickets.csv`.
+
+| Measure | Value | File |
+|---|---|---|
+| Closed tickets / mean / median / sample sd / skew (hours) | 3,492 / 26.07 / 21.9 / 16.71 / 2.06 | `outputs/descriptives.csv` |
+| Outliers: IQR 1.0 / 1.5 / 3.0 and z-score 3 | 254 / 160 / 34 and 64 | `outputs/outliers.csv` |
+| Sample size, mean error (hours), city total variation distance: srs | 400, 0.49, 0.063 | `outputs/sampling.csv` |
+| stratified | 399, 1.36, 0.002 | `outputs/sampling.csv` |
+| convenience | 400, 2.94, 0.828 | `outputs/sampling.csv` |
+| CLT: empirical sd of means / theoretical SE / ratio | 2.43 / 2.36 / 1.03 | `outputs/clt.json` |
+| CLT: skew of 500 means / skew of the population | 0.52 / 2.06 | `outputs/clt.json` |
+| T1 to T5: statistic (df), decision | 7.30 (3491) reject; -1.34 (3490) fail to reject; 4.82 (29) reject; 12.38 (3) reject; 42.39 (6) reject | `outputs/hypothesis_tests.csv` |
+| Mean resolution hours with 95% interval: Bengaluru / Delhi / Hyderabad / Mumbai | 23.55 (22.35 to 24.74) / 25.84 (24.49 to 27.20) / 30.12 (28.19 to 32.06) / 25.83 (24.57 to 27.10) | `outputs/confidence_intervals.csv` |
+| Rejection rate, true mean 24 and 28, 40 tickets per study | 0.0685 and 0.26 | `outputs/error_rates.csv` |
+| Rejection rate, true mean 24 and 28, 160 tickets per study | 0.0555 and 0.8915 | `outputs/error_rates.csv` |
+| Chart tests | 4 passed | `outputs/pytest_charts.txt` |
+
+The sampling table shows why the sampling method matters: the first 400 tickets sorted by city (convenience) miss the population mean by 2.94 hours and contain almost only the cities that sort first (city distance 0.828), while random and stratified samples stay within 1.36 hours. The sample means of 50 tickets are far less skewed (0.52) than the tickets themselves (2.06) and their spread is within 3% of the theoretical standard error, as the central limit theorem predicts.
+
 ## Trade-off Ledger
 
 Measured alternatives, selected approaches and their business costs will be documented here after each experiment.
@@ -177,6 +200,8 @@ The overall median would be the better choice when `plan_id` cannot be trusted o
 |---|---|---|---|
 | overall mean, overall median, median within plan | MAE INR 194.38 / 187.15 / 50.25, `outputs/imputation_experiment.csv` | median within plan | needs a trustworthy `plan_id`; medians rest on fewer rows; ignores per-subscriber extras |
 | SQLite, pandas, DuckDB for q07 and q08 (B-1) | q07 0.006845 / 0.008663 / 0.009310 s and q08 0.026774 / 0.059478 / 0.016829 s, `outputs/engine_comparison.csv` (small tables) | DuckDB for a 100-million-row nightly job | the timings cannot show this choice; it rests on the engine design, and it adds a second engine to keep next to SQLite |
+| 40 against 160 tickets per study (C-2) | Type I rate 0.0685 / 0.0555; power at true mean 28 hours 0.26 / 0.8915, `outputs/error_rates.csv` | 160 tickets per study when a 4-hour shift matters | 120 more tickets (four times as many) to review in every study |
+| IQR rule at 1.0, 1.5, 3.0 and z-score 3 for slow-ticket review (C-4) | 254 / 160 / 34 / 64 tickets flagged, `outputs/outliers.csv` | IQR rule at 1.5 | 160 tickets to review; the 3.0 rule would skip 126 of them, the 1.0 rule adds 94 reviews |
 
 ### B-1. Engine for a nightly job, and UNION against UNION ALL
 
@@ -191,6 +216,58 @@ q05 counts the subscribers who raised a billing ticket or a router ticket (`outp
 - `unique_phone` (an existing phone number): stops two subscribers sharing one number, a typical sign of a duplicated or mistyped record; without it contact lists would call or bill the wrong person and duplicates would go unnoticed.
 - `not_null_name` (a NULL name): stops a subscriber with no name being saved; without it care agents and outreach messages would show a blank or the text "None" to a customer.
 - `fk_unknown_subscriber` (a ticket for S9999): stops a ticket that belongs to nobody; without it that ticket would count towards resolution times and ticket totals while matching no subscriber, so the feature table would not add up.
+
+### C-1. The five hypothesis tests
+
+All five use a 5% significance level (`outputs/hypothesis_tests.csv`). The p-value is the chance of a difference at least this large if H0 were true; below 0.05 we reject H0.
+
+**T1, is the mean resolution time 24 hours?** H0: the mean is 24 hours. H1: it is not 24. A one-sample t-test fits because there is one group of tickets compared against one fixed target, and the standard deviation is estimated from the data. Result: t = 7.30 on 3,491 degrees of freedom, p = 3.4e-13, reject H0. For a care manager: tickets take 26.07 hours on average, about 2 hours longer than the 24-hour promise, and that gap is too large to be chance. The test does not say how many individual tickets miss 24 hours; the median is 21.9 hours, so many tickets are quicker than the average.
+
+**T2, are weekend tickets handled differently from weekday tickets?** H0: weekday and weekend tickets have the same mean resolution time. H1: the means differ. The two groups are different tickets, so it is an independent two-sample test, not a paired one; it uses each group's own variance because the groups are of very different size (2,539 weekday against 953 weekend tickets), with the degrees of freedom set to n1 + n2 - 2 as the brief requires. Result: weekday mean 25.83 hours, weekend mean 26.69 hours, t = -1.34 on 3,490 degrees of freedom, p = 0.18, fail to reject H0. For a care manager: the data shows no reliable weekday and weekend difference (the weekend average is 0.86 hours longer, which is within what chance produces), so there is no evidence here for changing weekend staffing. "Fail to reject" does not prove the days are equal.
+
+**T3, did the training change agent resolution times?** H0: the mean of hours_before minus hours_after across agents is 0. H1: it is not 0. Each agent has a before and an after figure, so the two numbers are paired and the test works on the 30 differences, which removes differences between agents. A mean against a fixed value on those differences is a one-sample t-test. Result: average before 27.76 hours, after 25.30 hours, mean drop 2.47 hours, t = 4.82 on 29 degrees of freedom, p = 4.2e-05, reject H0. For a care manager: agents resolve tickets about 2.5 hours faster after the training than before. The data has no group of agents who skipped the training, so this does not prove that the training caused the drop.
+
+**T4, do the four metro cities differ in resolution time?** H0: all four city means are equal. H1: at least one differs. With more than two groups, running separate two-sample tests would raise the chance of a false alarm, so a one-way ANOVA tests all four at once. Result: F = 12.38 (between-groups df 3), p = 5.0e-08, reject H0. For a care manager: the cities are not equal. Hyderabad averages 30.12 hours, against 23.55 in Bengaluru, 25.84 in Delhi and 25.83 in Mumbai (`outputs/confidence_intervals.csv`), and the Hyderabad interval (28.19 to 32.06) does not overlap the others. ANOVA says that some city differs but not which; the intervals point to Hyderabad.
+
+**T5, does the channel mix depend on the city?** H0: the share of tickets raised by app, call and store is the same in every city. H1: it depends on the city. Cities and channels are both categories, and the data is counts, so a chi-square test of independence on the city by channel table is the right tool, not a comparison of means. Result: chi-square = 42.39 on 6 degrees of freedom, p = 1.5e-07, reject H0. For a care manager: the channel mix differs by city. About half of the Hyderabad tickets come by call (50.1%), against 32.4% to 35.6% in the other three cities. The test does not say why; this report only shows that Hyderabad is different on both resolution time (T4) and channel, and does not show that one causes the other.
+
+A caution for all five: the tests treat every ticket as independent, but a subscriber can raise several tickets, so the p-values may look slightly more certain than they are.
+
+### C-2. Error rates at 40 and 160 tickets per study
+
+From `outputs/error_rates.csv` (2,000 simulated studies per row, testing H0: mean = 24 at the 5% level):
+
+| True mean | 40 tickets | 160 tickets |
+|---|---|---|
+| 24 (H0 true) | rejects 6.85% | rejects 5.55% |
+| 28 (H0 false) | rejects 26.0% | rejects 89.15% |
+
+The Type I error rate, rejecting when H0 is true, is 0.0685 at 40 tickets and 0.0555 at 160 tickets. Both are close to the planned 0.05, the smaller sample being a little worse; resolution times are skewed (skew 2.06), which hurts the t-test most with few tickets. Power is the share of studies that detect a true mean of 28 hours: 0.26 at 40 tickets and 0.8915 at 160 tickets. So the Type II error rate (missing a real 4-hour excess) falls from 0.74 to 0.1085.
+
+Moving from 40 to 160 tickets per study means 120 extra tickets to review in every study, four times the work, and it raises the chance of catching a 4-hour shift from about one in four to nearly nine in ten. With 40 tickets a study would miss a real 4-hour problem three times out of four. Whether the extra work is worth it depends on the cost of reviewing a ticket against the cost of an unnoticed delay; this project does not measure either cost, so I give the trade-off in tickets only. The result applies to a 4-hour shift: a larger shift would need fewer tickets, and a smaller one more.
+
+### C-3. The three charts
+
+The charts are drawn by `charts.py` and checked by `tests/test_charts.py`; no picture is saved. Each title is built from the data it is given.
+
+- **City bar chart (`chart_city_bar`).** Audience: city operations leads and the care manager. Message: Hyderabad averages 30.1 hours, 6.6 more than Bengaluru (23.5). A bar chart fits because it compares one value for each of four separate categories, bars are easy to compare by length, and the axis starts at 0 so that the bar lengths are honest (checked by the test).
+- **Resolution histogram (`chart_resolution_hist`).** Audience: the care manager who owns the resolution-time promise. Message: the median ticket takes 21.9 hours, and 312 of 3,492 take over 48. A histogram fits because the question is about the shape of one numeric variable: it shows the long right tail (skew 2.06) that a single average (26.07) hides, with the median marked.
+- **Correlation heatmap (`chart_corr_heatmap`).** Audience: the data scientists who build the churn model in Part D. Message: the strongest link in the feature table is retention_offer_declined and churned, r = 0.82. A heatmap fits because the matrix holds many pairs of variables, and colour lets a reader find the strong pairs at a glance. That 0.82 is a warning, not a finding to use: the brief states that retention_offer_declined is recorded during cancellation, so it is a leakage candidate for Part D.
+
+### C-4. Which outlier rule sends slow tickets to review
+
+From `outputs/outliers.csv` (3,492 closed tickets):
+
+| Rule | Tickets flagged | Share of closed tickets |
+|---|---|---|
+| IQR 1.0 | 254 | 7.3% |
+| IQR 1.5 | 160 | 4.6% |
+| IQR 3.0 | 34 | 1.0% |
+| z-score 3 | 64 | 1.8% |
+
+I would use the IQR rule at 1.5. It sends 160 tickets (4.6%) to manual review. The fence is Q3 + 1.5 × IQR, which is 59.9 hours from the quartiles in `outputs/descriptives.csv` (Q1 14.9, Q3 32.9). I picked it because it is based on quartiles, which the long tail does not move, and it flags a number of tickets a review team can plausibly read.
+
+A stricter rule misses tickets: IQR 3.0 flags only 34, so 126 of the 160 tickets that the 1.5 rule would review are never looked at, and the z-score rule flags 64, missing 96. The z-score rule is also weaker here because the mean and the standard deviation are themselves pulled up by the slow tickets (skew 2.06). A looser rule costs reviews: IQR 1.0 flags 254, so 94 more tickets to read than the 1.5 rule, a 59% rise in work. This data does not tell me which of the flagged tickets are genuinely wrong or whether a review finds anything, so the choice balances reviewer time against missed slow tickets and does not rest on a measured benefit of review.
 
 ## Decision Memo
 
@@ -213,13 +290,16 @@ python schema_check.py          # optional: rebuilds outputs/validation_report.c
 python build_db.py              # Part B: data/care.db, outputs/db_counts.csv, outputs/constraint_tests.csv
 python run_queries.py           # Part B: runs queries.sql, writes outputs/sql_q01_filter.csv ... sql_q09_features.csv
 python part_b_reconcile.py      # Part B: reconciliation, q01 unpaged count, engine timings, subscriber_features.csv
+
+python part_c_stats.py          # Part C: descriptives, outliers, sampling, clt, hypothesis tests, intervals, error rates
+pytest -q tests/test_charts.py > outputs/pytest_charts.txt    # Part C: chart tests (writes no picture)
 ```
 
 `part_a_clean.py` writes `outputs/audit_report.csv`, `data/clean/subscribers.csv`, `data/clean/tickets.csv`, `data/clean/monthly_usage.csv`, `outputs/rejected_rows.csv`, `outputs/clean_log.json`, `outputs/validation_report.csv` and `outputs/imputation_experiment.csv`.
 
 The Part B commands must run in the order shown: `run_queries.py` needs the database from `build_db.py`, and `part_b_reconcile.py` needs both the database and the query outputs. `part_b_reconcile.py` writes `outputs/sql_pandas_reconciliation.csv`, `outputs/q01_unpaged_rows.txt`, `outputs/engine_comparison.csv` and `outputs/subscriber_features.csv`. `build_db.py` can be re-run at any time; it recreates the tables from `schema.sql`.
 
-The commands for Parts C to E will be added here as those parts are completed.
+`part_c_stats.py` reads `data/clean/tickets.csv` and `data/agents.csv` and writes `outputs/descriptives.csv`, `outputs/outliers.csv`, `outputs/sampling.csv`, `outputs/clt.json`, `outputs/hypothesis_tests.csv`, `outputs/confidence_intervals.csv` and `outputs/error_rates.csv`. The chart tests read `data/clean/tickets.csv` and `outputs/subscriber_features.csv`, so run Part B first. The commands for Parts D and E will be added here as those parts are completed.
 
 ## Reproducibility
 

@@ -1,0 +1,6 @@
+test_id,description,statistic,df,p_value,decision
+T1,One-sample t-test: mean resolution hours = 24 (two-sided),7.3042,3491,3.43919e-13,reject_H0
+T2,Two-sample t-test: weekday vs weekend mean resolution hours,-1.3413,3490,0.179904,fail_to_reject_H0
+T3,Paired t-test: agent hours_before - hours_after = 0,4.819,29,4.19497e-05,reject_H0
+T4,One-way ANOVA: mean resolution hours equal across four metro cities,12.3812,3,4.96393e-08,reject_H0
+T5,Chi-square independence: channel mix vs city (four metro cities),42.3908,6,1.5393e-07,reject_H0
