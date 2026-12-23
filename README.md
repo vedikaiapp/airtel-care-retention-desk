@@ -64,12 +64,12 @@ Status: Complete (answers A-1 and A-2 below)
 
 ### Part B — Relational Database and SQL
 
-Status: Pending
+Status: Complete (answers B-1 and B-2 below)
 
-- SQLite database design.
-- Database constraints.
-- SQL business queries.
-- Data reconciliation.
+- SQLite database design and constraints (`schema.sql`, `build_db.py`, `outputs/db_counts.csv`, `outputs/constraint_tests.csv`).
+- Nine SQL business queries (`queries.sql`, run by `run_queries.py` into `outputs/sql_<name>.csv`).
+- Feature table for Part D (`outputs/subscriber_features.csv`, a copy of the q09 output).
+- Data reconciliation of SQL against pandas and DuckDB (`part_b_reconcile.py`, `outputs/sql_pandas_reconciliation.csv`).
 
 ### Part C — Statistical Analysis
 
@@ -128,6 +128,33 @@ Every number below is written by committed code into the named file.
 | `global_median` | 187.15 |
 | `plan_median` | 50.25 |
 
+### Part B results
+
+Every number below is written by committed code into the named file. The database `data/care.db` is built by `build_db.py` and is not committed (it is listed in `.gitignore`).
+
+| Measure | Value | File |
+|---|---|---|
+| Rows loaded: plans / subscribers / agents / tickets / monthly usage | 8 / 2,388 / 30 / 3,568 / 14,328 | `outputs/db_counts.csv` |
+| Invalid inserts rejected (5 of 5) and defaults row | all five `raised` true; `country=India;support_calls_30d=0` | `outputs/constraint_tests.csv` |
+| q01 rows with LIMIT/OFFSET / rows of the same filter without them | 10 / 31 | `outputs/sql_q01_filter.csv`, `outputs/q01_unpaged_rows.txt` |
+| q02 / q03 / q04 rows | 7 / 8 / 1 (idle agent A30) | `outputs/sql_q02_plan_summary.csv`, `outputs/sql_q03_plan_leftjoin.csv`, `outputs/sql_q04_idle_agents.csv` |
+| q05 UNION ALL / UNION / INTERSECT / billing only | 1,501 / 1,261 / 240 / 642 | `outputs/sql_q05_set_operations.csv` |
+| q06 / q07 / q08 rows | 5 / 24 / 2,388 | `outputs/sql_q06_slow_billing_subscribers.csv`, `outputs/sql_q07_top_per_city.csv`, `outputs/sql_q08_usage_trend.csv` |
+| Feature table rows / columns | 2,388 / 15 | `outputs/subscriber_features.csv` |
+| SQL against pandas or DuckDB, queries that match | 6 of 6 | `outputs/sql_pandas_reconciliation.csv` |
+
+Numbers are compared within 0.01 plus a floating-point margin, because SQLite rounds an exact half away from zero and pandas rounds it to the even digit (the q08 row of S1861 is -15.63 in SQLite and -15.62 in pandas).
+
+**Engine timings** (`outputs/engine_comparison.csv`, seconds, fastest of 5 runs on the small tables, query execution only):
+
+| Engine | q07 | q08 |
+|---|---|---|
+| SQLite | 0.006845 | 0.026774 |
+| pandas | 0.008663 | 0.059478 |
+| DuckDB | 0.009310 | 0.016829 |
+
+The timings are informational and change a little on every run.
+
 ## Trade-off Ledger
 
 Measured alternatives, selected approaches and their business costs will be documented here after each experiment.
@@ -149,6 +176,21 @@ The overall median would be the better choice when `plan_id` cannot be trusted o
 | Alternatives compared | Measured numbers and file | Choice | What it costs |
 |---|---|---|---|
 | overall mean, overall median, median within plan | MAE INR 194.38 / 187.15 / 50.25, `outputs/imputation_experiment.csv` | median within plan | needs a trustworthy `plan_id`; medians rest on fewer rows; ignores per-subscriber extras |
+| SQLite, pandas, DuckDB for q07 and q08 (B-1) | q07 0.006845 / 0.008663 / 0.009310 s and q08 0.026774 / 0.059478 / 0.016829 s, `outputs/engine_comparison.csv` (small tables) | DuckDB for a 100-million-row nightly job | the timings cannot show this choice; it rests on the engine design, and it adds a second engine to keep next to SQLite |
+
+### B-1. Engine for a nightly job, and UNION against UNION ALL
+
+For q07 and q08 on 100 million rows I would use DuckDB. The measured seconds do not prove this, and I will not pretend they do. On my small tables (2,388 subscribers and 14,328 usage rows) the three engines took milliseconds, and the order is mixed: for q07 SQLite was fastest (0.006845 seconds, against 0.008663 for pandas and 0.009310 for DuckDB), while for q08 DuckDB was fastest (0.016829 seconds, against 0.026774 for SQLite and 0.059478 for pandas) (`outputs/engine_comparison.csv`). The q07 gaps are about two milliseconds, which is start-up overhead and noise, so the data only supports one weak statement: on the heavier window query q08, DuckDB was about 1.6 times faster than SQLite and 3.5 times faster than pandas. Timings from tables this small cannot predict 100 million rows, because cost can grow differently once the data no longer fits in memory or in cache. My choice therefore rests on how the engines work, which I did not measure here: DuckDB is built to scan and aggregate large tables column by column, while pandas has to hold the whole table in memory and SQLite processes rows one at a time on one core. The choice costs a second engine to install and maintain next to SQLite, the source data would have to be read or exported into it, and the claim that it scales is untested on my data until a run on a larger table is timed.
+
+q05 counts the subscribers who raised a billing ticket or a router ticket (`outputs/sql_q05_set_operations.csv`). UNION ALL gives 1,501 and UNION gives 1,261. The difference of 240 equals the INTERSECT count: those 240 subscribers raised both kinds of ticket, so UNION ALL lists each of them twice and UNION lists each once. Use UNION when the question is how many different subscribers (1,261 is the number of people to contact). Use UNION ALL when the two sides cannot overlap, when every occurrence matters (for example counting events, or stacking monthly extracts), or when speed matters, because UNION must also remove duplicates and UNION ALL does not.
+
+### B-2. What each failed insert prevented
+
+- `fk_unknown_plan` (plan P99): stops a subscriber being tied to a plan that does not exist; without it the plan join in q02 and q09 would silently drop that subscriber, or its price and line would be unknown in every revenue and churn figure.
+- `pk_duplicate` (a second S0001): stops one subscriber ID being stored twice; without it the same person would be counted twice in every count and could land in both the training and the test set of the churn model.
+- `unique_phone` (an existing phone number): stops two subscribers sharing one number, a typical sign of a duplicated or mistyped record; without it contact lists would call or bill the wrong person and duplicates would go unnoticed.
+- `not_null_name` (a NULL name): stops a subscriber with no name being saved; without it care agents and outreach messages would show a blank or the text "None" to a customer.
+- `fk_unknown_subscriber` (a ticket for S9999): stops a ticket that belongs to nobody; without it that ticket would count towards resolution times and ticket totals while matching no subscriber, so the feature table would not add up.
 
 ## Decision Memo
 
@@ -167,11 +209,17 @@ python generate_data.py         # prints 2450 3582 8 30 16 40 14 and writes the 
 python part_a_ingest.py         # outputs/ingest_report.json
 python part_a_clean.py          # audit, cleaning, rejected rows, clean log, validation report, imputation experiment
 python schema_check.py          # optional: rebuilds outputs/validation_report.csv (identical file)
+
+python build_db.py              # Part B: data/care.db, outputs/db_counts.csv, outputs/constraint_tests.csv
+python run_queries.py           # Part B: runs queries.sql, writes outputs/sql_q01_filter.csv ... sql_q09_features.csv
+python part_b_reconcile.py      # Part B: reconciliation, q01 unpaged count, engine timings, subscriber_features.csv
 ```
 
 `part_a_clean.py` writes `outputs/audit_report.csv`, `data/clean/subscribers.csv`, `data/clean/tickets.csv`, `data/clean/monthly_usage.csv`, `outputs/rejected_rows.csv`, `outputs/clean_log.json`, `outputs/validation_report.csv` and `outputs/imputation_experiment.csv`.
 
-The commands for Parts B to E will be added here as those parts are completed.
+The Part B commands must run in the order shown: `run_queries.py` needs the database from `build_db.py`, and `part_b_reconcile.py` needs both the database and the query outputs. `part_b_reconcile.py` writes `outputs/sql_pandas_reconciliation.csv`, `outputs/q01_unpaged_rows.txt`, `outputs/engine_comparison.csv` and `outputs/subscriber_features.csv`. `build_db.py` can be re-run at any time; it recreates the tables from `schema.sql`.
+
+The commands for Parts C to E will be added here as those parts are completed.
 
 ## Reproducibility
 
