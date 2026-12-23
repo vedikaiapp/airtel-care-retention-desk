@@ -83,12 +83,14 @@ Status: Complete (answers C-1 to C-4 below)
 
 ### Part D — Machine Learning
 
-Status: Pending
+Status: Complete (answers D-1 to D-5 below)
 
-- Churn prediction.
-- Model evaluation.
-- Leakage checks.
-- Business-cost-based threshold selection.
+- Train/test split and baseline (`part_d_model.py`, `outputs/split_and_baseline.json`).
+- Leakage scan and leakage model comparison (`outputs/leakage_scan.csv`, `outputs/leakage_model_comparison.csv`).
+- Sixteen model configurations compared by cross-validation (`outputs/model_comparison.csv`).
+- Three ways of handling the class imbalance (`outputs/imbalance_comparison.csv`).
+- Outreach threshold chosen by INR net value (`outputs/threshold_table.csv`, `outputs/chosen_threshold.json`, `outputs/doubled_cost_table.csv`).
+- Coefficients and out-of-fold churn scores (`outputs/lr_coefficients.csv`, `outputs/churn_scores.csv`, `outputs/churn_scores_summary.json`).
 
 ### Part E — AI Customer Care Assistant
 
@@ -178,6 +180,28 @@ Every number below is written by committed code (`part_c_stats.py`) into the nam
 
 The sampling table shows why the sampling method matters: the first 400 tickets sorted by city (convenience) miss the population mean by 2.94 hours and contain almost only the cities that sort first (city distance 0.828), while random and stratified samples stay within 1.36 hours. The sample means of 50 tickets are far less skewed (0.52) than the tickets themselves (2.06) and their spread is within 3% of the theoretical standard error, as the central limit theorem predicts.
 
+### Part D results
+
+Every number below is written by `part_d_model.py` into the named file. Features are read from `outputs/subscriber_features.csv` in file order; every random choice uses seed 42; the split is 80% / 20% stratified.
+
+| Measure | Value | File |
+|---|---|---|
+| Train / test rows; churners in train / test | 1,910 / 478; 265 / 66 | `outputs/split_and_baseline.json` |
+| Lazy model (predict no churn): accuracy / recall | 0.8619 / 0 | `outputs/split_and_baseline.json` |
+| Rows after SMOTE (training only) / churners among them | 3,290 / 1,645 | `outputs/split_and_baseline.json` |
+| Single-feature AUC, flagged (0.90 or more) | retention_offer_declined 0.9233 and cancellation_reason 1.0000; the nine clean features 0.5153 to 0.7226 | `outputs/leakage_scan.csv` |
+| Logistic regression test AUC, clean / with the two leaks | 0.8602 / 1.0000 | `outputs/leakage_model_comparison.csv` |
+| Cross-validated AUC, logistic regression (best of 16) | 0.8783 | `outputs/model_comparison.csv` |
+| Imbalance at cut-off 0.5: recall none / balanced / SMOTE | 0.3485 / 0.7576 / 0.7424 | `outputs/imbalance_comparison.csv` |
+| Chosen threshold / net value on the 478 test subscribers | 0.30 / INR 27,160 | `outputs/chosen_threshold.json` |
+| F1-optimal threshold / its net value | 0.25 / INR 26,700 | `outputs/chosen_threshold.json` |
+| Best threshold if the contact cost doubles to INR 1,000 / its net value | 0.70 / INR 8,880 | `outputs/doubled_cost_table.csv` |
+| Out-of-fold ROC-AUC, all 2,388 subscribers | 0.8727 | `outputs/churn_scores_summary.json` |
+| Subscribers High / Medium / Low risk (threshold 0.30) | 352 / 260 / 1,776 | `outputs/churn_scores_summary.json` |
+| Actual churn rate High / Medium / Low | 0.5625 / 0.1923 / 0.0467 | `outputs/churn_scores_summary.json` |
+
+`fit_seconds_mean` in `outputs/model_comparison.csv` is a timing and changes a little on every run; every other number in Part D is identical on every run.
+
 ## Trade-off Ledger
 
 Measured alternatives, selected approaches and their business costs will be documented here after each experiment.
@@ -202,6 +226,9 @@ The overall median would be the better choice when `plan_id` cannot be trusted o
 | SQLite, pandas, DuckDB for q07 and q08 (B-1) | q07 0.006845 / 0.008663 / 0.009310 s and q08 0.026774 / 0.059478 / 0.016829 s, `outputs/engine_comparison.csv` (small tables) | DuckDB for a 100-million-row nightly job | the timings cannot show this choice; it rests on the engine design, and it adds a second engine to keep next to SQLite |
 | 40 against 160 tickets per study (C-2) | Type I rate 0.0685 / 0.0555; power at true mean 28 hours 0.26 / 0.8915, `outputs/error_rates.csv` | 160 tickets per study when a 4-hour shift matters | 120 more tickets (four times as many) to review in every study |
 | IQR rule at 1.0, 1.5, 3.0 and z-score 3 for slow-ticket review (C-4) | 254 / 160 / 34 / 64 tickets flagged, `outputs/outliers.csv` | IQR rule at 1.5 | 160 tickets to review; the 3.0 rule would skip 126 of them, the 1.0 rule adds 94 reviews |
+| logistic regression, KNN, trees, forests and boosting (D-2) | cross-validated AUC 0.8783 for logistic regression, 0.8698 for gb_lr0.1, 0.8509 for rf_100, 0.6708 for dt_entropy, `outputs/model_comparison.csv` | logistic regression | a straight-line model cannot learn interactions between features; the 0.0085 lead over gb_lr0.1 is inside the noise of 5 folds |
+| no correction, class weights, SMOTE (D-3) | recall 0.3485 / 0.7576 / 0.7424 and accuracy 0.8849 / 0.7908 / 0.7929, `outputs/imbalance_comparison.csv` | class weights | accuracy falls 0.0941 and precision falls from 0.6571 to 0.3731; the weighted probabilities are not true probabilities |
+| net-value threshold 0.30 against F1-optimal threshold 0.25 (D-4) | INR 27,160 against INR 26,700 on 478 subscribers, `outputs/chosen_threshold.json` | 0.30 | the gain is only INR 460, and the choice holds only for the stated costs and a 35% retention rate |
 
 ### B-1. Engine for a nightly job, and UNION against UNION ALL
 
@@ -269,6 +296,46 @@ I would use the IQR rule at 1.5. It sends 160 tickets (4.6%) to manual review. T
 
 A stricter rule misses tickets: IQR 3.0 flags only 34, so 126 of the 160 tickets that the 1.5 rule would review are never looked at, and the z-score rule flags 64, missing 96. The z-score rule is also weaker here because the mean and the standard deviation are themselves pulled up by the slow tickets (skew 2.06). A looser rule costs reviews: IQR 1.0 flags 254, so 94 more tickets to read than the 1.5 rule, a 59% rise in work. This data does not tell me which of the flagged tickets are genuinely wrong or whether a review finds anything, so the choice balances reviewer time against missed slow tickets and does not rest on a measured benefit of review.
 
+### D-1. Leakage
+
+Two columns are leaks (`outputs/leakage_scan.csv`). `cancellation_reason` has a single-feature AUC of 1.0000: it is filled in exactly for the subscribers who churned, so "has a reason" is the answer itself. `retention_offer_declined` has an AUC of 0.9233 (flagged at 0.90 or more). Both are recorded as part of the cancellation process (the data description says so), that is, at or after the moment the subscriber leaves, while a churn model has to score subscribers who are still customers; at prediction time these values do not exist yet, or are filled in only for people already leaving. The effect is clear in `outputs/leakage_model_comparison.csv`: with the two columns added, the logistic regression reaches a test AUC of 1.0000 (clean features: 0.8602), and its largest coefficient (3.6446) is 21 times the median of the other coefficients (0.1708), so the model would simply read the answer. None of the nine real candidate features exceeds 0.7226 on its own. A production check that would catch a similar column early: before any new column enters the model, run this single-feature AUC scan on it and stop at 0.90 or above, and require that the column carries a timestamp earlier than the prediction date. Every model after the leakage test uses the clean features only.
+
+### D-2. Which model to ship
+
+I would ship the logistic regression (`outputs/model_comparison.csv`, five-fold cross-validation on the 1,910 training rows). It has the highest cross-validated AUC (0.8783, two-standard-deviation range 0.8225 to 0.9340), F1 0.5447, and almost no gap between training accuracy (0.9024) and cross-validated accuracy (0.8984).
+
+- **Rejected: `rf_100`.** AUC 0.8509 and F1 0.4720, below the logistic regression, while it fits the training rows almost perfectly (training accuracy 0.9999 against 0.8906 in cross-validation, a gap of 0.1093): it memorises. The unlimited tree `dt_entropy` is worse still: AUC 0.6708, F1 0.4324, training accuracy 1.0000 against 0.8419.
+- **Rejected: `gb_lr0.1`.** The closest rival: AUC 0.8698, F1 0.5175, training accuracy 0.9437 against 0.8937 in cross-validation. The ranges overlap heavily (0.8237 to 0.9159), so the 0.0085 AUC lead of the logistic regression is within the noise of five folds and I would not call it a real win. I reject it because it gains nothing measurable, overfits more (gap 0.0500 against 0.0040) and is slower to fit (0.397 seconds against 0.017 in this run; timings vary by run).
+
+What the pick costs: the logistic regression only draws straight-line relationships, so it cannot learn interactions between features that a boosted model could find; on this data the boosted model did not do better, so I have no measured sign that this costs anything yet. In return it is the easiest model to explain (D-5), the fastest to fit and has the smallest overfitting risk.
+
+### D-3. Imbalance
+
+Only 13.9% of subscribers churn (`outputs/split_and_baseline.json`), so a model that never predicts churn is 0.8619 accurate with recall 0. Results on the 478 test subscribers at the 0.5 cut-off (`outputs/imbalance_comparison.csv`):
+
+| Strategy | Accuracy | Precision | Recall | F1 |
+|---|---|---|---|---|
+| none | 0.8849 | 0.6571 | 0.3485 | 0.4554 |
+| class_weight_balanced | 0.7908 | 0.3731 | 0.7576 | 0.5000 |
+| smote | 0.7929 | 0.3740 | 0.7424 | 0.4975 |
+
+With no correction the model is 0.0230 more accurate than the lazy model but finds only 23 of the 66 churners (recall 0.3485). Class weights find 50 of them (0.7576) and SMOTE 49 (0.7424): recall more than doubles, and accuracy falls by 0.0941 (class weights) because many loyal subscribers are now flagged (precision drops from 0.6571 to 0.3731, so about 63% of the flagged subscribers do not churn). For a retention call list I would ship class weights: a missed churner is worth more than a wasted call, it reaches slightly higher recall and F1 than SMOTE, and it needs no synthetic rows. The cost is lower accuracy and more calls to people who would have stayed. One caution: weighted probabilities are pushed upwards, so they are not true churn probabilities. The money-based threshold in D-4 and the risk bands therefore use the plain model, whose probabilities are not distorted.
+
+### D-4. Threshold economics
+
+On the 478 test subscribers (`outputs/threshold_table.csv`, `outputs/chosen_threshold.json`; contact cost INR 500, 35% of contacted churners retained, INR 4,800 per retained subscriber), the net value is highest at threshold 0.30: INR 27,160 (37 churners reached, 33 loyal subscribers contacted, 29 churners missed). The F1-optimal threshold is 0.25 (F1 0.5442, against 0.5441 at 0.30; the two are almost tied), with a net value of INR 26,700 (40 churners reached, 41 loyal subscribers contacted). Choosing by F1 instead of by money would lose INR 460 on these 478 subscribers (27,160 minus 26,700): a small difference, because the two thresholds are neighbours on the grid and give almost the same F1. The value falls away on both sides (INR 13,580 at 0.10 and INR 17,880 at 0.70).
+
+If the contact cost doubles to INR 1,000, the same predictions give a very different table (`outputs/doubled_cost_table.csv`, the original table is unchanged). Net value at 0.30 turns negative (INR -7,840) and at 0.25 is INR -13,800, so no cut-off at or below 0.35 pays for itself. The best threshold on the grid moves to the top, 0.70, with INR 8,880 (18 subscribers contacted: 16 churners and 2 loyal subscribers). The grid stops at 0.70, so the true best cut-off may be even higher; the table cannot show that. The lesson is that the cut-off depends on the cost: a dearer call means call fewer, surer cases.
+
+### D-5. Reading the coefficients
+
+Coefficients are on standardised features (`outputs/lr_coefficients.csv`), so their size can be compared; positive raises the churn risk, negative lowers it.
+
+- **Usage drops (`usage_change_pct`, -0.9399, the largest in size).** Subscribers whose data use fell in the latest month are the likelier leavers: put them on the outreach list before they cancel. Together with `tickets_90d` (+0.6118) and `monthly_charges_inr` (+0.8951) they define who is most at risk.
+- **Contract (`contract_two-year` -0.5593, `contract_one-year` -0.4344, against month-to-month).** Longer contracts go with lower churn: offer month-to-month subscribers a one- or two-year plan as a retention incentive. `autopay` (-0.4106) points to a similar cheap action: encourage autopay.
+
+What coefficients do not prove: they show association, not cause. A subscriber who is about to leave may use less data (the drop could be a symptom of leaving, not a reason), and moving a month-to-month subscriber onto a two-year contract does not mean their churn risk will fall to that of the existing two-year subscribers, who chose that contract themselves. Only a test, such as offering the contract to a random half of the subscribers, could show that.
+
 ## Decision Memo
 
 The final business recommendation will be added after completing all five project parts.
@@ -293,13 +360,15 @@ python part_b_reconcile.py      # Part B: reconciliation, q01 unpaged count, eng
 
 python part_c_stats.py          # Part C: descriptives, outliers, sampling, clt, hypothesis tests, intervals, error rates
 pytest -q tests/test_charts.py > outputs/pytest_charts.txt    # Part C: chart tests (writes no picture)
+
+python part_d_model.py          # Part D: split, leakage scan, 16 models, imbalance, threshold, coefficients, churn scores
 ```
 
 `part_a_clean.py` writes `outputs/audit_report.csv`, `data/clean/subscribers.csv`, `data/clean/tickets.csv`, `data/clean/monthly_usage.csv`, `outputs/rejected_rows.csv`, `outputs/clean_log.json`, `outputs/validation_report.csv` and `outputs/imputation_experiment.csv`.
 
 The Part B commands must run in the order shown: `run_queries.py` needs the database from `build_db.py`, and `part_b_reconcile.py` needs both the database and the query outputs. `part_b_reconcile.py` writes `outputs/sql_pandas_reconciliation.csv`, `outputs/q01_unpaged_rows.txt`, `outputs/engine_comparison.csv` and `outputs/subscriber_features.csv`. `build_db.py` can be re-run at any time; it recreates the tables from `schema.sql`.
 
-`part_c_stats.py` reads `data/clean/tickets.csv` and `data/agents.csv` and writes `outputs/descriptives.csv`, `outputs/outliers.csv`, `outputs/sampling.csv`, `outputs/clt.json`, `outputs/hypothesis_tests.csv`, `outputs/confidence_intervals.csv` and `outputs/error_rates.csv`. The chart tests read `data/clean/tickets.csv` and `outputs/subscriber_features.csv`, so run Part B first. The commands for Parts D and E will be added here as those parts are completed.
+`part_c_stats.py` reads `data/clean/tickets.csv` and `data/agents.csv` and writes `outputs/descriptives.csv`, `outputs/outliers.csv`, `outputs/sampling.csv`, `outputs/clt.json`, `outputs/hypothesis_tests.csv`, `outputs/confidence_intervals.csv` and `outputs/error_rates.csv`. The chart tests read `data/clean/tickets.csv` and `outputs/subscriber_features.csv`, so run Part B first. `part_d_model.py` reads `outputs/subscriber_features.csv` (Part B) and writes the eleven Part D files listed under Part D above (`outputs/split_and_baseline.json` to `outputs/churn_scores_summary.json`, plus `outputs/doubled_cost_table.csv`). The commands for Part E will be added here when it is completed.
 
 ## Reproducibility
 
